@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="theme-color" content="#14161a">
+<title>배속 플레이어</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#14161a;color:#f1f2f4;font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;word-break:keep-all}
+main{max-width:720px;margin:auto;padding:12px 16px calc(24px + env(safe-area-inset-bottom))}
+#stage{position:sticky;top:0;z-index:1;max-width:720px;margin:auto;aspect-ratio:16/9;background:#000;display:grid;place-items:center;color:#a5abb5}
+#stage iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+form,.row{display:flex;gap:8px;margin:12px 0}
+input,textarea,button{font:inherit;color:inherit}
+input[type=text],textarea{min-width:0;flex:1;width:100%;background:#22262d;border:1px solid #69717e;border-radius:10px;padding:10px 12px}
+button{min-height:48px;border:0;border-radius:10px;background:#2b3038;padding:0 14px;touch-action:manipulation}
+.row button{flex:1;padding:0 4px}
+button:disabled{opacity:.45}
+button.go,button[aria-pressed=true]{background:#ffd34d;color:#1b1600;font-weight:700}
+:focus-visible{outline:3px solid #8ab8ff;outline-offset:2px}
+#rate{flex:2;text-align:center;font-size:44px;line-height:48px;font-weight:700;font-variant-numeric:tabular-nums}
+#slider{width:100%;height:44px;accent-color:#ffd34d;touch-action:pan-y}
+#presets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+#msg{min-height:1.5em;margin:8px 0;color:#ffd34d}
+details{margin-top:20px;border-top:1px solid #343a44;padding-top:8px}
+summary{min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}
+textarea{height:110px;font:12px/1.4 monospace;word-break:break-all}
+li{margin:6px 0}ol{padding-left:22px}
+</style>
+</head>
+<body>
+<div id="stage"><span>영상 링크를 넣어 주세요</span><div id="player"></div></div>
+<main>
+  <form id="form">
+    <input id="url" type="text" inputmode="url" autocomplete="off" aria-label="유튜브 링크" placeholder="유튜브 링크 붙여넣기">
+    <button class="go">열기</button>
+  </form>
+  <div class="row">
+    <button id="down" aria-label="0.05 느리게">−0.05</button>
+    <output id="rate">1.00×</output>
+    <button id="up" aria-label="0.05 빠르게">+0.05</button>
+  </div>
+  <input id="slider" type="range" min="0.25" max="2" step="0.05" value="1" aria-label="재생 속도">
+  <div id="presets"></div>
+  <p id="msg" role="status"></p>
+  <div class="row">
+    <button id="back" disabled>10초 뒤로</button>
+    <button id="play" disabled>재생</button>
+    <button id="fwd" disabled>10초 앞으로</button>
+  </div>
+  <details>
+    <summary>2배속보다 빠르게 보기 (최대 16배)</summary>
+    <p>유튜브 외부 플레이어는 2배까지만 허용합니다. 더 빠르게 보려면 아래 코드를 북마크로 저장해 유튜브 사이트에서 실행하세요.</p>
+    <textarea id="code" readonly aria-label="북마크 코드"></textarea>
+    <div class="row"><button id="copy">코드 복사</button></div>
+    <ol>
+      <li>아무 페이지나 북마크한 뒤, 이름을 “배속”으로, 주소를 복사한 코드로 바꿉니다.</li>
+      <li>앱이 아닌 브라우저에서 youtube.com 영상을 엽니다.</li>
+      <li>사파리는 북마크 목록에서 “배속”을 누르고, 크롬은 주소창에 “배속”을 입력해 나온 북마크를 누릅니다.</li>
+      <li>원하는 속도를 입력합니다. (0.1 ~ 16)</li>
+    </ol>
+    <p>아주 빠르거나 느린 속도에서는 브라우저가 소리를 끌 수 있습니다.</p>
+  </details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const MIN = 0.25, MAX = 2;
+let player, ready = false, pendingId, applyTimer;
+let rate = 1;
+try { rate = clamp(parseFloat(localStorage.getItem('rate')) || 1); } catch {}
+
+function clamp(r) { return Math.min(MAX, Math.max(MIN, Math.round(r * 100) / 100)); }
+
+function parseLink(text) {
+  text = text.trim();
+  if (/^[\w-]{11}$/.test(text)) return { id: text, start: 0 };
+  // 공유 텍스트에 제목이 섞여 있어도 링크만 골라낸다
+  const m = text.match(/(?:https?:\/\/)?(?:[\w-]+\.)*(?:youtube\.com|youtube-nocookie\.com|youtu\.be)\/\S+/i);
+  if (!m) return null;
+  let u;
+  try { u = new URL(/^https?:/i.test(m[0]) ? m[0] : 'https://' + m[0]); } catch { return null; }
+  const parts = u.pathname.split('/').filter(Boolean);
+  const id = u.hostname.endsWith('youtu.be') ? parts[0]
+    : u.searchParams.get('v') || (/^(shorts|embed|live|v)$/.test(parts[0]) ? parts[1] : null);
+  if (!/^[\w-]{11}$/.test(id || '')) return null;
+  const t = (u.searchParams.get('t') || u.searchParams.get('start') || '').match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  return { id, start: t ? (+t[1] || 0) * 3600 + (+t[2] || 0) * 60 + (+t[3] || 0) : 0 };
+}
+
+function show() {
+  $('rate').textContent = rate.toFixed(2) + '×';
+  $('slider').value = rate;
+  $('slider').setAttribute('aria-valuetext', rate.toFixed(2) + '배');
+  for (const b of $('presets').children) b.setAttribute('aria-pressed', +b.dataset.r === rate);
+}
+function setRate(r) {
+  rate = clamp(r);
+  try { localStorage.setItem('rate', rate); } catch {}
+  show(); apply();
+}
+function apply() {
+  if (!ready) return;
+  player.setPlaybackRate(rate);
+  clearTimeout(applyTimer);
+  // 유튜브가 요청한 속도를 그대로 받아들였는지 확인해 실제 값을 알려 준다
+  applyTimer = setTimeout(() => {
+    if (player.getPlayerState() !== 1) return;
+    const real = player.getPlaybackRate();
+    $('msg').textContent = Math.abs(real - rate) > 0.001 ? `이 영상은 현재 ${real}배로 재생 중입니다.` : '';
+  }, 700);
+}
+
+function open(link) {
+  $('msg').textContent = '';
+  if (ready) return player.loadVideoById({ videoId: link.id, startSeconds: link.start });
+  const loading = !!pendingId;
+  pendingId = link;
+  if (loading) return;
+  window.onYouTubeIframeAPIReady = () => {
+    player = new YT.Player('player', {
+      videoId: pendingId.id,
+      playerVars: { playsinline: 1, rel: 0, start: pendingId.start, origin: location.origin },
+      events: {
+        onReady() {
+          ready = true;
+          for (const id of ['back', 'play', 'fwd']) $(id).disabled = false;
+          if (player.getVideoData?.().video_id !== pendingId.id) player.cueVideoById({ videoId: pendingId.id, startSeconds: pendingId.start });
+          apply();
+        },
+        onStateChange(e) {
+          $('play').textContent = e.data === 1 ? '일시정지' : '재생';
+          if (e.data === 1) apply();
+        },
+        onError(e) {
+          $('msg').textContent = e.data === 101 || e.data === 150 ? '외부 재생이 막힌 영상입니다. 아래 북마크 방법을 써 주세요.'
+            : e.data === 100 ? '삭제되었거나 비공개인 영상입니다.'
+            : `영상을 재생할 수 없습니다. (오류 ${e.data})`;
+        }
+      }
+    });
+  };
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = () => { pendingId = null; s.remove(); $('msg').textContent = '유튜브에 연결할 수 없습니다. 네트워크를 확인하고 다시 열어 주세요.'; };
+  document.head.append(s);
+}
+
+for (const r of [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]) {
+  const b = document.createElement('button');
+  b.textContent = r + '×'; b.dataset.r = r; b.onclick = () => setRate(r);
+  $('presets').append(b);
+}
+$('slider').oninput = e => setRate(+e.target.value);
+$('down').onclick = () => setRate(rate - 0.05);
+$('up').onclick = () => setRate(rate + 0.05);
+$('play').onclick = () => player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo();
+$('back').onclick = () => player.seekTo(Math.max(0, player.getCurrentTime() - 10), true);
+$('fwd').onclick = () => player.seekTo(player.getCurrentTime() + 10, true);
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const link = parseLink($('url').value);
+  if (!link) return void ($('msg').textContent = '유튜브 영상 링크를 확인해 주세요.');
+  $('url').blur();
+  history.replaceState(null, '', '?v=' + link.id + (link.start ? '&t=' + link.start : ''));
+  open(link);
+};
+
+$('code').value = "javascript:(()=>{const v=[...document.querySelectorAll('video')].find(x=>x.currentSrc&&x.offsetParent)||document.querySelector('video');if(!v)return alert('영상을 먼저 재생해 주세요');const s=prompt('재생 속도 (0.1~16)',v.playbackRate);if(s===null)return;const r=parseFloat(s);if(!(r>=0.1&&r<=16))return alert('0.1~16 사이로 입력해 주세요');try{v.playbackRate=r}catch(e){alert('이 브라우저가 지원하지 않는 속도입니다')}})()";
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('code').value); $('copy').textContent = '복사했습니다'; }
+  catch { $('code').select(); $('copy').textContent = '위 코드를 길게 눌러 복사하세요'; }
+};
+
+show();
+const q = new URLSearchParams(location.search);
+if (q.get('v')) {
+  const link = parseLink(`https://youtu.be/${q.get('v')}?t=${parseInt(q.get('t')) || 0}`);
+  if (link) { $('url').value = 'https://youtu.be/' + link.id; open(link); }
+}
+</script>
+</body>
+</html>
