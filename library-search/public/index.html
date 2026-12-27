@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>위례 도서관 통합검색</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#f5f6f4, #171a18); --card: light-dark(#fff, #212522); --line: light-dark(#d9ddd8, #3a403c); --ink: light-dark(#1d2420, #e9ece9); --sub: light-dark(#5c665f, #a3ada6); --ok: light-dark(#176b3a, #7bd49d); --no: light-dark(#a33a22, #f0a08c); --accent: light-dark(#1f5f4a, #8fd3b9); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; word-break: keep-all; overflow-wrap: anywhere; }
+main { max-width: 1200px; margin: auto; padding: 24px 16px 48px; }
+h1 { font-size: 1.4rem; margin: 0 0 12px; }
+form { display: flex; gap: 8px; margin-bottom: 12px; }
+input[type=search] { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; }
+button { font: inherit; font-weight: 600; padding: 10px 20px; border: 0; border-radius: 8px; background: #1f5f4a; color: #fff; cursor: pointer; }
+#results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; margin-top: 16px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+h2 { font-size: 1.05rem; margin: 0; }
+p { margin: 4px 0; }
+.sub { color: var(--sub); font-size: .875rem; }
+ul { list-style: none; margin: 8px 0; padding: 0; }
+li { padding: 10px 0; border-top: 1px solid var(--line); }
+.title { font-weight: 600; }
+.ok { color: var(--ok); font-weight: 600; font-size: .9rem; }
+.no, .error { color: var(--no); font-weight: 600; font-size: .9rem; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+<h1>위례 도서관 통합검색</h1>
+<form id="form"><input type="search" id="q" aria-label="책 제목이나 저자" placeholder="책 제목이나 저자" maxlength="100" required autofocus><button>검색</button></form>
+<label><input type="checkbox" id="only"> 지금 빌릴 수 있는 책만 보기</label>
+<div id="results"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function el(tag, cls, content) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (content != null) e.textContent = content;
+  return e;
+}
+function anchor(href, label, cls) {
+  const a = el('a', cls, label);
+  a.href = href; a.target = '_blank'; a.rel = 'noopener';
+  return a;
+}
+let current = [];
+let run = 0;
+
+function render() {
+  $('results').replaceChildren(...current.map(({ lib, data }) => {
+    const s = el('section');
+    s.append(el('h2', '', lib.name));
+    if (lib.note) s.append(el('p', 'sub', lib.note));
+    if (!data) { s.append(el('p', 'sub', '검색 중…')); return s; }
+    if (data.error) s.append(el('p', 'error', data.error));
+    if (data.items) {
+      const items = data.items.filter((b) => !$('only').checked || b.available);
+      s.append(el('p', 'sub', `총 ${data.total}건` + (data.total > data.items.length ? ` 중 처음 ${data.items.length}건에서 표시` : '')));
+      if (data.items.length && !items.length) s.append(el('p', 'sub', '받아온 결과 중 지금 빌릴 수 있는 책이 없습니다.'));
+      const ul = el('ul');
+      for (const b of items) {
+        const li = el('li');
+        li.append(b.url ? anchor(b.url, b.title, 'title') : el('span', 'title', b.title));
+        li.append(el('p', 'sub', [b.author, b.publisher, b.year].filter(Boolean).join(' · ')));
+        li.append(el('p', 'sub', b.place));
+        li.append(el('p', b.available ? 'ok' : b.available === false ? 'no' : 'sub', b.state));
+        ul.append(li);
+      }
+      s.append(ul);
+    }
+    if (data.link) s.append(anchor(data.link, '도서관 사이트에서 보기'));
+    return s;
+  }));
+}
+
+$('only').addEventListener('change', render);
+$('form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const q = $('q').value.trim();
+  if (!q) return;
+  const mine = ++run;
+  let libs;
+  try {
+    libs = await (await fetch('/api/libraries')).json();
+  } catch {
+    if (mine === run) $('results').replaceChildren(el('p', 'error', '검색 서버에 연결하지 못했습니다. 서버가 실행 중인지 확인해 주세요.'));
+    return;
+  }
+  if (mine !== run) return;
+  current = libs.map((lib) => ({ lib, data: null }));
+  render();
+  for (const entry of current) {
+    fetch('/api/search?' + new URLSearchParams({ lib: entry.lib.id, q }))
+      .then((r) => r.json())
+      .catch(() => ({ error: '검색 서버에 연결하지 못했습니다.' }))
+      .then((data) => { entry.data = data; if (mine === run) render(); });
+  }
+});
+</script>
+</body>
+</html>
