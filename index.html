@@ -24,6 +24,10 @@ button.go,button[aria-pressed=true]{background:#ffd34d;color:#1b1600;font-weight
 #slider{width:100%;height:44px;accent-color:#ffd34d;touch-action:pan-y}
 #presets{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 #msg{min-height:1.5em;margin:8px 0;color:#ffd34d}
+#pad{height:96px;border-radius:12px;background:#22262d;border:1px solid #69717e;display:grid;place-content:center;text-align:center;touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;position:relative;overflow:hidden}
+#pad.off{opacity:.45}
+#pad b{font-size:24px;position:relative}#pad small{color:#c3c8d0;position:relative}
+#fill{position:absolute;top:0;bottom:0;left:50%;width:50%;background:#6b5615;transform:scaleX(0);transform-origin:left}
 details{margin-top:20px;border-top:1px solid #343a44;padding-top:8px}
 summary{min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}
 textarea{height:110px;font:12px/1.4 monospace;word-break:break-all}
@@ -45,6 +49,7 @@ li{margin:6px 0}ol{padding-left:22px}
   <input id="slider" type="range" min="0.25" max="2" step="0.05" value="1" aria-label="재생 속도">
   <div id="presets"></div>
   <p id="msg" role="status"></p>
+  <div id="pad" class="off"><div id="fill"></div><b id="padMain">← 밀어서 이동 →</b><small id="padSub">짧게 2초, 길게 10초</small></div>
   <div class="row">
     <button id="back" disabled>10초 뒤로</button>
     <button id="play" disabled>재생</button>
@@ -127,6 +132,7 @@ function open(link) {
           ready = true;
           for (const id of ['back', 'play', 'fwd']) $(id).disabled = false;
           if (player.getVideoData?.().video_id !== pendingId.id) player.cueVideoById({ videoId: pendingId.id, startSeconds: pendingId.start });
+          $('pad').classList.remove('off');
           apply();
         },
         onStateChange(e) {
@@ -158,6 +164,51 @@ $('up').onclick = () => setRate(rate + 0.05);
 $('play').onclick = () => player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo();
 $('back').onclick = () => player.seekTo(Math.max(0, player.getCurrentTime() - 10), true);
 $('fwd').onclick = () => player.seekTo(player.getCurrentTime() + 10, true);
+
+// 밀기 이동: 민 거리에 비례해 2~10초. 손을 떼면 이동하고, 시작점으로 되돌리면 취소된다
+const SWIPE_MIN = 12, SHORT = 40, SEC_MIN = 2, SEC_MAX = 10;
+let swipe = null;
+function swipeSeconds(dx, width) {
+  const d = Math.abs(dx);
+  if (d < SWIPE_MIN) return 0;
+  const f = Math.min(1, Math.max(0, (d - SHORT) / (width * 0.5 - SHORT)));
+  return Math.sign(dx) * Math.round(SEC_MIN + f * (SEC_MAX - SEC_MIN));
+}
+function clock(t) {
+  t = Math.floor(t);
+  const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+function seekTarget(sec) {
+  const end = player.getDuration() || Infinity;
+  return Math.min(end, Math.max(0, player.getCurrentTime() + sec));
+}
+function showSwipe(sec) {
+  $('fill').style.transform = `scaleX(${sec / SEC_MAX})`;
+  $('padMain').textContent = sec ? `${Math.abs(sec)}초 ${sec < 0 ? '뒤로' : '앞으로'}` : '← 밀어서 이동 →';
+  $('padSub').textContent = sec ? `${clock(seekTarget(sec))} 지점으로 이동` : swipe ? '여기서 떼면 취소' : '짧게 2초, 길게 10초';
+}
+$('pad').onpointerdown = e => {
+  if (!ready || swipe || !e.isPrimary || e.button) return;
+  swipe = { id: e.pointerId, x: e.clientX, sec: 0 };
+  $('pad').setPointerCapture(e.pointerId);
+};
+$('pad').onpointermove = e => {
+  if (swipe?.id !== e.pointerId) return;
+  swipe.sec = swipeSeconds(e.clientX - swipe.x, $('pad').clientWidth);
+  showSwipe(swipe.sec);
+};
+$('pad').onpointerup = e => {
+  if (swipe?.id !== e.pointerId) return;
+  const { sec } = swipe;
+  swipe = null;
+  if (sec) player.seekTo(seekTarget(sec), true);
+  showSwipe(0);
+};
+$('pad').onpointercancel = e => {
+  if (swipe?.id !== e.pointerId) return;
+  swipe = null; showSwipe(0);
+};
 $('form').onsubmit = e => {
   e.preventDefault();
   const link = parseLink($('url').value);
